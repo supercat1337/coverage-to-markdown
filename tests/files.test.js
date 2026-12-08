@@ -17,7 +17,7 @@ import {
     sortFiles,
     sumTotals,
 } from '../src/json-report/files.js';
-import { blockGap, fixtureFile } from './helpers/fixtures.js';
+import { blockGap, fixtureFile, span } from './helpers/fixtures.js';
 import { loc, tmpDir, writeFile } from './_helpers.js';
 import { writeFileSync } from 'node:fs';
 
@@ -309,4 +309,35 @@ test('buildFileReport drops a branch past the end of the source', t => {
         report.gaps.map(gap => gap.kind),
         ['block']
     );
+});
+
+test('buildFileReport drops the branch marker with the branch', t => {
+    // A blank line that carries both an uncovered statement and a v8 branch:
+    // the block keeps its bullet, the branch is dropped as a phantom. The
+    // marker used to survive the drop, so the snippet said `BRANCH` under a
+    // list that named no branch.
+    const dir = tmpDir(t);
+    const path = writeFile(dir, 'phantom.js', 'const a = 1;\n\nconst b = a ?? 2;\n');
+
+    const report = buildFileReport(
+        path,
+        {
+            statementMap: { 0: span(2, 0, 2, 0) },
+            s: { 0: 0 },
+            branchMap: {
+                0: {
+                    type: 'branch',
+                    line: 2,
+                    locations: [span(2, 0, 2, 4), span(2, 6, 2, 11)],
+                },
+            },
+            b: { 0: [0, 1] },
+        },
+        false
+    );
+
+    t.deepEqual(report.gaps, [{ kind: 'block', start: 2, end: 2, statements: 1 }]);
+    t.deepEqual(report.reasons.get(2), ['UNCOVERED']);
+    t.is(report.droppedArms, 1);
+    t.is(report.orphanArms, 0);
 });

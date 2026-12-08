@@ -4,11 +4,11 @@ export { loadSource, matchOperator, sliceSource } from './source.js';
 export { assignLabels, buildFileReport, selectFiles, sortFiles, sumTotals } from './files.js';
 export {
     enclosingFunction,
+    owningFunction,
     expandThroughJsdoc,
     fenceLength,
     renderSnippet,
     renderWindowBlock,
-    snippetBlock,
     snippetWindow,
 } from './snippet.js';
 export { gapSpan, groupRegions, labelRange, regionHash } from './regions.js';

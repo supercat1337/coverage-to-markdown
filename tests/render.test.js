@@ -273,6 +273,9 @@ test('enclosingClause finds catch across a nested block', t => {
 test('inlineCode picks a fence the value does not contain', t => {
     t.is(inlineCode('a`b'), '`` a`b ``');
     t.is(inlineCode('ab'), '`ab`');
+    // Two in a row, which a two-backtick fence cannot hold: the span closed at
+    // the second backtick and the rest of the bullet became prose.
+    t.is(inlineCode('a``b'), '``` a``b ```');
 });
 
 test('renderRegion: a gap inside a catch is marked as such', t => {
@@ -318,4 +321,15 @@ test('renderRegion: two gaps on one line keep the column', t => {
     const text = renderRegion(region, 'comment').join('\n');
     t.true(text.includes('line 3, col 4'));
     t.true(text.includes('line 3, col 8'));
+});
+
+test('renderRegion survives a status with no range', t => {
+    // `buildReport` only counts `.status`; a note renderer that demands `.range`
+    // turns a hand-made model into a TypeError four lines below the header that
+    // accepted it.
+    const item = fixtureItem(blockGap(2, 2), {
+        ignoreStatuses: [{ status: 'adjacent' }],
+    });
+
+    t.notThrows(() => textOf(item));
 });

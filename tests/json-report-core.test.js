@@ -251,7 +251,10 @@ test('analyzeFile records a per-line reason for every uncovered line', t => {
     t.deepEqual(analysis.reasons.get(2), ['UNCOVERED']);
     t.deepEqual(analysis.reasons.get(3), ['UNCOVERED']);
     t.deepEqual(analysis.reasons.get(9), ['UNCOVERED']);
-    t.deepEqual(analysis.reasons.get(6), ['BRANCH 2/2']);
+    // One branch on line 6, so the bare word. The arm index used to be printed
+    // unconditionally, which made a `catch` and a one-armed `if` read as
+    // `BRANCH 1/1` — the opposite of "one arm of one never ran".
+    t.deepEqual(analysis.reasons.get(6), ['BRANCH']);
 });
 
 test('analyzeFile names the functions that never ran', t => {
@@ -951,4 +954,24 @@ test('armDescriptors tolerates an arm past the end of the source', t => {
     t.deepEqual(armDescriptors({ sourceLines: ['a'] }, gap), [
         { role: 'then side', operand: null },
     ]);
+});
+
+test('analyzeFile never prints an arm index in the margin', t => {
+    // The index names an arm within one branch; bullets are told apart by
+    // column. Printing it here could only produce `1/1` on c8 data (one
+    // location per record), which reads as "1 of 1 covered".
+    const twoRecords = analyzeFile('/repo/src/a.js', {
+        branchMap: {
+            0: { type: 'if', line: 5, locations: [at(5, 0)] },
+            1: { type: 'if', line: 5, locations: [at(5, 20)] },
+        },
+        b: { 0: [0], 1: [0] },
+    });
+    t.deepEqual(twoRecords.reasons.get(5), ['BRANCH']);
+
+    const twoArms = analyzeFile('/repo/src/a.js', {
+        branchMap: { 0: { type: 'if', line: 5, locations: [at(5, 0), at(5, 4)] } },
+        b: { 0: [1, 0] },
+    });
+    t.deepEqual(twoArms.reasons.get(5), ['BRANCH']);
 });

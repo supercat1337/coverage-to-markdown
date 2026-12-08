@@ -138,8 +138,9 @@ test('buildReport names a function without a line', t => {
         file: { uncoveredFunctions: [{ name: 'orphan', line: null }] },
     });
 
-    t.true(md.includes('Never called: `orphan`'));
-    t.false(md.includes('`orphan` (line'));
+    t.true(md.includes('Never called (1):'));
+    t.true(md.includes('- `orphan` · nothing to print'));
+    t.false(md.includes('`orphan` · line'));
 });
 
 test('buildReport names a function with its line', t => {
@@ -147,7 +148,7 @@ test('buildReport names a function with its line', t => {
         file: { uncoveredFunctions: [{ name: 'orphan', line: 7 }] },
     });
 
-    t.true(md.includes('Never called: `orphan` (line 7)'));
+    t.true(md.includes('- `orphan` · line 7'));
 });
 
 test('buildReport says when the source is unreadable', t => {
@@ -220,7 +221,7 @@ test('buildReport lists fully covered files', t => {
     });
 
     t.true(md.includes('## Fully covered files'));
-    t.true(md.includes('- `src/clean.js` —'));
+    t.regex(md, /## Fully covered files\n\n\d+ of \d+ file/);
 });
 
 test('buildReport omits the fully covered section when nothing is clean', t => {
@@ -250,10 +251,6 @@ test('buildReport says so when nothing is uncovered', t => {
 });
 
 test('buildReport: a never-called function cites its region, and two use the plural', t => {
-    // Spans longer than MIN_FUNCTION_SPAN (8): a shorter one is not used as a
-    // snippet window, `win.fn` stays null, and the "see G…" path becomes
-    // unreachable — which is how the first version of this test asserted a
-    // string the renderer could not produce.
     const file = fixtureFile({
         displayPath: 'src/a.js',
         sourceLines: linesOf(30),
@@ -285,11 +282,46 @@ test('buildReport: a never-called function cites its region, and two use the plu
     const neverCalled = md.split('\n').find(line => line.startsWith('Never called:'));
     const gaps = md.split('\n').find(line => line.startsWith('Gaps:'));
 
-    // One fact per assertion: the citation, the no-snippet wording, the plural,
-    // and the arithmetic. A single `includes` of all four at once would say
-    // "false" without saying which part disagreed.
-    t.regex(neverCalled, /`printed` \(line 2\) — see G1/);
-    t.regex(neverCalled, /`silent` \(line 22\) — nothing to print/);
-    t.regex(gaps, /2 never-called functions/);
-    t.regex(gaps, /^Gaps: 3 \(1 line blocks, 0 branches, 2 never-called functions\)$/);
+    t.regex(md, /- `printed` · line 2 · see G1/);
+    t.regex(md, /- `silent` · line 22 · nothing to print/);
+    // The statement count hangs off the block count with "covering" and the
+    // nouns are inflected: one block holds one statement, so both are
+    // singular. The leading number is still the sum of the parenthetical.
+    t.regex(
+        gaps,
+        /^Gaps: 3 \(1 line block covering 1 statement, 0 branches, 2 never-called functions\)$/
+    );
+});
+
+test('buildReport: a function shorter than a snippet window still cites its region', t => {
+    // The comment above used to explain why every span here is longer than
+    // MIN_FUNCTION_SPAN: with `win.fn` deciding the citation, a three-line
+    // function was invisible and the run printed `nothing to print` next to the
+    // section that printed its body. `win.owner` is not null for a short span,
+    // so the demo fixture now says `neverCalled (line 13) — see G4`. Pinned
+    // here so the shorter case cannot regress in silence.
+    const file = fixtureFile({
+        displayPath: 'src/a.js',
+        sourceLines: linesOf(20),
+        functions: [{ name: 'short', startLine: 2, endLine: 4, declLine: 2 }],
+        gaps: [blockGap(3, 3)],
+        uncoveredFunctions: [{ name: 'short', line: 2 }],
+    });
+
+    const md = buildReport({
+        title: 'Coverage gaps',
+        reportDisplay: 'r.json',
+        scopeText: 'all files · 1 file',
+        files: [file],
+        labeled: assignLabels([file]),
+        totals: sumTotals([file]),
+        contextLines: 0,
+        maxLines: 80,
+        highlight: 'comment',
+        provenance: { revision: null, dirty: [], generated: null },
+        freshness: { reportTime: null, stale: [], checked: 0 },
+    });
+
+    const neverCalled = md.split('\n').find(line => line.startsWith('Never called:'));
+    t.regex(md, /- `short` · line 2 · see G1/);
 });

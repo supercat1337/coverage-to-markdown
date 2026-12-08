@@ -198,8 +198,12 @@ test(`${COMMAND}: writes cov.md and prints a summary`, async t => {
     const md = readFileSync(join(dir, 'cov.md'), 'utf8');
     // The total now includes never-called functions, so the arithmetic of the
     // parenthetical adds up to the leading number — and to the `Gaps` column in
-    // the table above it.
-    t.regex(md, /Gaps: \d+ \(2 line blocks, 2 branches(?:, 1 never-called function)?\)/);
+    // the table above it. The blocks also state what they contain, which is the
+    // difference between "two gaps" and "two statements to cover".
+    t.regex(
+        md,
+        /Gaps: \d+ \(2 line blocks covering \d+ statements?, 2 branches, 1 never-called function\)/
+    );
 });
 
 test(`${COMMAND}: the document follows the documented shape`, async t => {

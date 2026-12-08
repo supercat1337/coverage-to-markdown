@@ -1,281 +1,466 @@
 /**
- * Shared types for the coverage JSON report generator.
+ * Every shape the two renderers share.
  *
- * This module emits nothing at runtime. Every other module names the same
- * shapes through `@typedef {import('./types.js').Gap} Gap`, and TypeScript
- * resolves that specifier to this file. Keeping them here means a change to
- * the report format is a change in one place, not twelve.
+ * This file is `.d.ts` and not `.js` on purpose: the types must disappear from
+ * the runtime entirely, and a `.js` file with only comments would ship. It sits
+ * next to the modules that agree on these shapes, so a change here is a change
+ * to the contract between `istanbul.js`, `files.js` and the two renderers.
  */
 
-/** Inclusive line range in a source file (1-based). */
-export interface LineRange {
-    start: number;
-    end: number;
+/** Inclusive span in istanbul's own shape: 1-based lines, 0-based columns. */
+export interface Location {
+    start: { line: number; column: number };
+    end: { line: number; column: number };
 }
 
-/** How uncovered lines are marked inside rendered snippets. */
-export type HighlightMode = 'none' | 'comment' | 'gutter';
+/** One function span as read from `fnMap`. */
+export interface FunctionSpan {
+    name: string;
+    startLine: number;
+    endLine: number;
+    declLine: number;
+}
 
-/** File ordering in the document. */
-export type SortMode = 'alpha' | 'gaps' | 'percent';
+/** A function whose call counter is zero. */
+export interface UncoveredFunction {
+    name: string;
+    line: number | null;
+}
 
-/** Coverage counters for one metric. */
+/** One counter pair. */
 export interface Metric {
     covered: number;
     total: number;
 }
 
-/** Coverage counters for a file or for the whole report. */
+/** The three counters of a file, or of the run. */
 export interface Totals {
     statements: Metric;
     branches: Metric;
     functions: Metric;
 }
 
-/** A position in a source file: 1-based line, 0-based column. */
-export interface Position {
-    /** 1-based line number. */
-    line: number;
-    /** 0-based column number. */
-    column: number;
-}
-
-/** A span in a source file, exactly as istanbul reports it. */
-export interface SourceLocation {
-    start: Position;
-    end: Position;
-}
-
-/** One entry of `statementMap`: the span of a single statement. */
-export type StatementEntry = SourceLocation;
-
-/** One entry of `fnMap`. */
-export interface FunctionEntry {
-    /** Function name; empty for anonymous functions. */
-    name?: string;
-    /** Span of the declaration. */
-    decl?: SourceLocation;
-    /** Span of the whole function. */
-    loc?: SourceLocation;
-}
-
-/** One entry of `branchMap`. */
+/**
+ * One branch, exactly as `branchMap` writes it.
+ *
+ * `locations` is the arm list; the analyser turns it into arms and decides
+ * which of them never ran. `column` is not written by istanbul itself — some
+ * reporters add it — so it is optional and may be absent.
+ */
 export interface BranchEntry {
-    /** Span of the whole construct. */
-    loc?: SourceLocation;
-    /** Branch kind: `if`, `switch`, `cond-expr`, ... */
-    type?: string;
-    /** One span per arm. */
+    type: string;
+    line: number;
+    column?: number | null;
+    loc?: SourceLocation | null;
     locations?: SourceLocation[];
-    /** Convenience line number. */
-    line?: number;
 }
 
-/** One file's coverage data as written by istanbul or c8. */
-export interface CoverageEntry {
-    /** Span per statement. */
-    statementMap?: Record<string, StatementEntry>;
-    /** Hit count per statement id. */
-    s?: Record<string, number>;
-    /** Metadata per function. */
-    fnMap?: Record<string, FunctionEntry>;
-    /** Hit count per function id. */
-    f?: Record<string, number>;
-    /** Metadata per branch. */
-    branchMap?: Record<string, BranchEntry>;
-    /** Hit count per arm, per branch id. */
-    b?: Record<string, number[]>;
-}
-
-/** A whole coverage report: absolute source path to that file's data. */
-export type CoverageReport = Record<string, CoverageEntry>;
-
-/** Span of one function, taken from `fnMap` so no AST is needed. */
-export interface FunctionSpan {
-    /** Function name, `(anonymous)` when unnamed. */
-    name: string;
-    /** First line of the function body. */
-    startLine: number;
-    /** Last line of the function body. */
-    endLine: number;
-    /** Line of the declaration. */
-    declLine: number;
-}
-
-/** One arm (alternative) of a branch. */
+/**
+ * One arm of a branch, reduced to what the bullet needs.
+ *
+ * Deliberately not the same shape as `BranchEntry`: that is the raw
+ * `branchMap` record with `locations`, this is one element of the `arms` array
+ * this tool builds out of it. Two shapes because there are two ends — the
+ * analyser reads one and writes the other — and typing both as one is what
+ * broke `istanbul.js` before.
+ */
 export interface BranchArm {
-    /** 1-based arm index inside its branch. */
+    /** 1-based position in the arm list. */
     arm: number;
-    /** 1-based line of the arm. */
+    /** Null when istanbul wrote no location for this arm. */
     line: number | null;
-    /** 0-based column of the arm. */
     column: number | null;
-    /** 1-based end line of the arm. */
     endLine: number | null;
-    /** 0-based end column of the arm. */
     endColumn: number | null;
-    /** How many times this arm executed. */
     hits: number;
 }
 
-/** How an arm should be described in prose. */
-export interface ArmDescriptor {
-    /** For example `right operand of ??`. */
-    role: string;
-    /** First line of the arm, truncated. */
-    operand: string | null;
-}
-
-/** A contiguous block of statements that never executed. */
+/** Uncovered consecutive statements. */
 export interface BlockGap {
     kind: 'block';
-    /** First line of the block. */
     start: number;
-    /** Last line of the block. */
     end: number;
-    /** Number of uncovered statements inside the block. */
     statements: number;
+    /**
+     * True when every line of the block is closing punctuation.
+     *
+     * Description only: set after the analysis, never read by it, and never
+     * counted. It turns "you forgot a path" into "the brace v8 counts as its
+     * own statement" — the difference between a test that can move the number
+     * and one that cannot.
+     */
+    synthetic?: boolean;
 }
 
-/** A branch that has at least one arm with zero hits. */
+/** A branch with at least one arm that never ran. */
 export interface BranchGap {
     kind: 'branch';
-    /** Branch kind as reported by istanbul. */
     type: string;
-    /** 1-based line where the branch sits. */
     line: number;
-    /** 0-based column where the branch sits. */
     column: number | null;
-    /** All arms of the branch. */
     arms: BranchArm[];
-    /** 1-based indexes of arms with zero hits. */
+    /** 1-based arm numbers, in order. */
     missingArms: number[];
 }
 
+/** Anything the document reports as a gap. */
 export type Gap = BlockGap | BranchGap;
 
-/** A function that was never called. */
-export interface UncoveredFunction {
-    name: string;
-    line: number | null;
+/**
+ * One file's entry in `coverage-final.json`, typed as far as this tool reads
+ * it.
+ *
+ * Six maps: three counters and the three metadata maps that say where the
+ * counted thing sits. The index signature stays, so a key from a newer istanbul
+ * or a plugin is carried rather than rejected.
+ *
+ * `statementMap`, `fnMap` and `branchMap` hold the **raw** istanbul shapes, not
+ * the reduced ones this tool builds. `istanbul.js` is their only reader and it
+ * converts them immediately; typing them as the reduced shape was what produced
+ * nineteen errors in that file.
+ */
+export interface CoverageEntry {
+    path?: string;
+    statementMap?: Record<string, StatementEntry>;
+    s?: Record<string, number>;
+    fnMap?: Record<string, FunctionEntry>;
+    f?: Record<string, number>;
+    branchMap?: Record<string, BranchEntry>;
+    b?: Record<string, number[]>;
+    [key: string]: unknown;
 }
 
-/** Raw result of analysing one coverage entry. */
+/** The whole report: file path to entry. */
+export type CoverageReport = Record<string, CoverageEntry>;
+
+/** What `analyzeFile` returns. */
 export interface Analysis {
     totals: Totals;
     gaps: Gap[];
-    /** Per-line notes such as `UNCOVERED`. */
+    /**
+     * Per-line notes for the snippet, joined with ` · ` in the margin.
+     *
+     * `UNCOVERED`, `BRANCH`, and — after `buildFileReport` — `ignored` or
+     * `ignored (inferred)`. A line can hold several; a line with none is not a
+     * gap and is absent from the map.
+     */
     reasons: Map<number, string[]>;
     uncoveredFunctions: UncoveredFunction[];
-    /** Spans used to cut snippets. */
     functions: FunctionSpan[];
+    /**
+     * Arms in `totals.branches` that produced no gap, because the `branchMap`
+     * entry named no line. Counted in `analyzeFile` — the only place that can
+     * tell this apart from an arm absorbed by an uncovered block.
+     */
+    orphanArms: number;
 }
 
-/** One analysed file, ready for rendering. */
+/** One file, ready to render. */
 export interface FileReport {
-    /** Path as it appears in the report. */
     path: string;
-    /** Path as printed in the document. */
     displayPath: string;
-    /** Source text, null when unreadable. */
     sourceLines: string[] | null;
-    /** First 12 hex digits of the content hash. */
     sha256: string | null;
-    /**
-     * Modification time used to age the report, `null` when the source could
-     * not be read.
-     */
     mtimeMs: number | null;
-    /** Lines already shown as uncovered blocks. */
+    /** Lines covered by a `BlockGap`, for the "no second snippet" rule. */
     blockLines: Set<number>;
+    droppedArms: number;
+    orphanArms: number;
     totals: Totals;
     gaps: Gap[];
     reasons: Map<number, string[]>;
+    ignores: IgnoreRange[];
+    ignoreStatuses: IgnoreStatus[];
     uncoveredFunctions: UncoveredFunction[];
     functions: FunctionSpan[];
 }
 
-export interface LabeledGap {
+/** The decision a human recorded about a gap. */
+export interface KnownDecision {
+    reason: string;
+    /** `accept` — the gap is deliberate; `test` — understood, still owed a test. */
+    action: 'accept' | 'test';
+    /** What claimed this gap: a glob, or `hash <prefix>`. */
+    source: string;
+}
+
+/** A gap with its per-run label and no stable identity yet. */
+export interface RawLabeledGap {
     label: string;
     file: FileReport;
     gap: Gap;
 }
 
-/** Where the coverage run came from. */
+/** A gap with a label and, once decorated, a stable identity. */
+export interface LabeledGap extends RawLabeledGap {
+    /** `engine.js#emitStarted:catch` — file, owner and role, no line number. */
+    slug?: string;
+    /** Eight hex digits, unique within a run. */
+    hash?: string;
+}
+
+/** A gap with its identity and, possibly, a recorded decision. */
+export interface AnnotatedGap extends LabeledGap {
+    known?: KnownDecision;
+}
+
+/** One compiled annotation, before it is matched against a gap. */
+export interface AnnotationEntry {
+    /** The glob, compiled once; matched against the slug. */
+    regex: RegExp | null;
+    /** Hash prefix, matched against the id. */
+    hash: string | null;
+    reason: string;
+    action: 'accept' | 'test';
+    source: string;
+}
+
+/** The annotation file after validation. */
+export interface AnnotationFile {
+    version: number;
+    entries: AnnotationEntry[];
+}
+
+/** What `applyAnnotations` reports about the file as a whole. */
+export interface AnnotationSummary {
+    accepted: number;
+    actionable: number;
+    owed: number;
+}
+
+/** The window a region prints, and what it had to cut. */
+export interface RegionWindow {
+    from: number;
+    to: number;
+    before: { start: number; end: number } | null;
+    after: { start: number; end: number } | null;
+    /** The span short enough to be the window; null when there is none. */
+    fn: FunctionSpan | null;
+    /**
+     * The enclosing function, regardless of length.
+     *
+     * Separate from `fn` because ownership and snippet-cutting answer different
+     * questions: a three-line function is still the owner of a gap inside it,
+     * and reading `fn === null` as "no function" made the heading lie.
+     */
+    owner: FunctionSpan | null;
+    /** Whether the cut range is printed by a neighbouring section. */
+    continues?: { above: boolean; below: boolean };
+}
+
+/** One heading, its gaps and its snippet. */
+export interface Region {
+    file: FileReport;
+    gaps: LabeledGap[];
+    win: RegionWindow;
+    holes: Array<{ start: number; end: number }>;
+}
+
+/** A branch arm described in words for the bullet. */
+export interface ArmDescriptor {
+    role: string;
+    operand: string | null;
+}
+
+/** How a snippet marks the lines of a gap. */
+export type HighlightMode = 'none' | 'comment' | 'gutter';
+
+/** Order of the per-file sections. */
+export type SortMode = 'alpha' | 'gaps' | 'percent';
+
+/** Git facts about the tree the report describes. */
 export interface Provenance {
-    /** Short git revision, null when unavailable. */
     revision: string | null;
-    /** Paths reported dirty by git, empty when clean. */
     dirty: string[];
-    /** ISO timestamp, null when suppressed. */
     generated: string | null;
 }
 
-/**
- * Result of the ageing check: did any source change after the coverage run?
- *
- * The SHA-256 column cannot answer this — it is computed from the file that is
- * printed, in the same pass, so it always matches by construction. Comparing
- * modification times is the only signal available without re-running the tests.
- */
+/** Result of the staleness check. */
 export interface Freshness {
-    /** ISO timestamp of the report file, `null` when it could not be stat-ed. */
     reportTime: string | null;
-    /** Display paths modified after the report. */
     stale: string[];
-    /** How many sources could be stat-ed. */
     checked: number;
 }
 
-/**
- * Window of source lines chosen for one snippet.
- *
- * `to` may be smaller than `from`: an empty or unreadable source yields the
- * sentinel `{ from: 1, to: 0 }`, which renders nothing. Callers that iterate
- * the window must compare the two instead of assuming `from <= to`.
- */
-export interface SnippetWindow {
-    /** First rendered line. */
-    from: number;
-    /** Last rendered line, possibly below `from`. */
-    to: number;
-    /** Lines cut above the window. */
-    before: LineRange | null;
-    /** Lines cut below the window. */
-    after: LineRange | null;
-    /** Enclosing function, when one was used. */
-    fn: FunctionSpan | null;
+/** Which tool wrote a directive. */
+export type IgnoreTool = 'c8' | 'v8' | 'istanbul';
+
+/** What a directive says to ignore. */
+export type IgnoreKind = 'next' | 'start' | 'stop' | 'if' | 'else' | 'file';
+
+/** One directive, as written in the source. */
+export interface IgnoreDirective {
+    tool: IgnoreTool;
+    kind: IgnoreKind;
+    line: number;
+    count: number | null;
+    text: string;
 }
 
-/** Options for `buildReport`. */
+/**
+ * A directive reduced to the lines it claims.
+ *
+ * `exact` separates the two kinds that matter: `start`/`stop` names its range,
+ * `next N` counts statements and this tool reads the count as lines — right
+ * often enough to be useful, wrong often enough that the difference has to be
+ * visible in the snippet.
+ */
+export interface IgnoreRange {
+    tool: IgnoreTool;
+    kind: string;
+    from: number;
+    to: number;
+    exact: boolean;
+    text: string;
+    startLine: number;
+    endLine: number | null;
+}
+
+/** A directive judged against the gaps that were printed. */
+export interface IgnoreStatus {
+    range: IgnoreRange;
+    /** Lines of gaps that fall inside the claimed range — proof it failed. */
+    inside: string[];
+    /** Lines of gaps just outside it — the comment is one line short. */
+    near: string[];
+    status: 'applied' | 'ineffective' | 'adjacent' | 'undetermined';
+}
+
+/** Counts for the `Ignore directives:` line. */
+export interface IgnoreSummary {
+    total: number;
+    applied: number;
+    ineffective: number;
+    adjacent: number;
+    undetermined: number;
+}
+
+/** One gap as a baseline remembers it. */
+export interface BaselineEntry {
+    file: string;
+    label: string;
+    kind: string;
+    slug: string | null;
+    hash: string | null;
+    line: number | null;
+}
+
+/** A model read back for comparison. */
+export interface Baseline {
+    schema: number;
+    generated: string | null;
+    revision: string | null;
+    files: unknown[];
+}
+
+/** How a comparison keyed its entries. */
+export type DiffMode = 'stable' | 'line';
+
+/** What changed between two runs. */
+export interface DiffSummary {
+    mode: DiffMode;
+    baseline: { generated: string | null; revision: string | null; schema: number };
+    new: Array<{
+        file: string;
+        label: string;
+        slug: string | null;
+        hash: string | null;
+        line: number | null;
+        known: boolean;
+    }>;
+    closed: Array<{
+        file: string;
+        label: string;
+        slug: string | null;
+        hash: string | null;
+        line: number | null;
+    }>;
+    open: number;
+    accepted: number;
+}
+
+/** Everything `buildReport` needs. */
 export interface ReportOptions {
     title: string;
     reportDisplay: string;
     scopeText: string;
     files: FileReport[];
-    /** Labels already assigned by `assignLabels`. */
-    labeled: LabeledGap[];
+    labeled: AnnotatedGap[];
     totals: Totals;
     contextLines: number;
     maxLines: number;
     highlight: HighlightMode;
     provenance: Provenance;
-    /**
-     * Ageing check result. Omitted means "not checked": `buildReport` then
-     * prints no warning, which is the documented default.
-     */
     freshness?: Freshness;
+    /** Null when no `--baseline` was given; the `Since last:` line is then absent. */
+    diff?: DiffSummary | null;
+    /** Annotations that matched no gap; printed as a warning, never silently dropped. */
+    unusedAnnotations?: Array<{ source: string; reason: string }>;
 }
 
-export interface Region {
-    file: FileReport;
-    /** Window already chosen by `snippetWindow`. */
-    win: SnippetWindow;
-    /** Gaps inside `win`, in source order. */
-    gaps: LabeledGap[];
-    /**
-     * Ranges inside `win` that hold no gap and are too long to print. Empty
-     * for a single-gap region.
-     */
-    holes: LineRange[];
+/** What `labelGaps` returns: the whole chain in one call. */
+export interface LabeledGaps {
+    labeled: AnnotatedGap[];
+    unused: Array<{ source: string; reason: string }>;
+    summary: AnnotationSummary;
 }
+
+// --- restored after the schema-2 rewrite -------------------------------
+//
+// These seven names are exported by `index.d.ts` and were dropped when the
+// file above was replaced wholesale. They are declarations of shapes that the
+// modules already use; nothing in the runtime changed when they were missing,
+// which is exactly why only `public-api.test.js` noticed.
+
+/** A 1-based line and a 0-based column, as istanbul writes it. */
+export interface Position {
+    line: number;
+    column: number;
+}
+
+/** A span between two positions. */
+export interface SourceLocation {
+    start: Position;
+    end: Position;
+}
+
+/** An inclusive span of 1-based lines. */
+export interface LineRange {
+    start: number;
+    end: number;
+}
+
+/**
+ * One statement, exactly as `statementMap` writes it.
+ *
+ * `start` and `end` are both read: the pair becomes the line span of a block
+ * gap, and the lines are what the snippet highlights.
+ */
+export interface StatementEntry {
+    start: Position;
+    end: Position;
+}
+
+/**
+ * One function, exactly as `fnMap` writes it.
+ *
+ * `decl` is the declaration site and `loc` the body. istanbul writes one or the
+ * other, sometimes both, and the analyser has a branch for the case where
+ * neither is there — which is why both are nullable rather than required.
+ */
+export interface FunctionEntry {
+    name: string;
+    decl?: SourceLocation | null;
+    loc?: SourceLocation | null;
+    line?: number;
+}
+
+/**
+ * The window one region prints.
+ *
+ * The same shape as `RegionWindow`, under the name the barrel exports. Both
+ * names exist because the type is used from two directions: `regions.js` builds
+ * it while grouping, `snippet.js` consumes it while rendering, and the
+ * documented surface has always called it `SnippetWindow`.
+ */
+export type SnippetWindow = RegionWindow;

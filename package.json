@@ -1,13 +1,14 @@
 {
     "name": "@supercat1337/coverage-to-markdown",
-    "version": "2.1.0",
+    "version": "3.0.0",
     "description": "Convert coverage ranges into markdown snippets with line numbers, surrounding context lines, and automatic fence language detection.",
     "type": "module",
     "bin": {
         "coverage-to-markdown": "./src/coverage-to-markdown.js",
         "cov2md": "./src/coverage-to-markdown.js",
         "coverage-json-to-markdown": "./src/json-report/cli.js",
-        "covgaps": "./src/json-report/cli.js"
+        "covgaps": "./src/json-report/cli.js",
+        "covmap": "./src/covmap/cli.js"
     },
     "exports": {
         ".": {
@@ -35,6 +36,7 @@
         "test:fast": "ava",
         "test:watch": "ava --watch",
         "cov:gaps": "c8 --all --reporter=json ava && node ./src/json-report/cli.js",
+        "cov:map": "c8 --all --reporter=json ava && node ./src/covmap/cli.js",
         "lint": "eslint .",
         "typecheck": "tsc -p my.tsconfig.types.json",
         "prepublishOnly": "npm test && npm run lint && npm run typecheck && npm pack --dry-run"

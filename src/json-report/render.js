@@ -10,16 +10,20 @@
  * they get fixed: together.
  */
 
-import { armDescriptors, isPhantomLine } from './branches.js';
-import { BT, code, inlineCode, locationLabel } from './format.js';
+import { isPhantomLine } from './branches.js';
+import { BT, code, inlineCode, locationLabel, truncate } from './format.js';
+import { describeBranch } from './kind.js';
 import { labelRange } from './regions.js';
-import { renderWindowBlock } from './snippet.js';
-import { enclosingClause, firstLiteral } from './source.js';
+import { foldSpan, renderWindowBlock } from './snippet.js';
+import { enclosingClause, firstLiteral, isBlankOnly } from './source.js';
 
-/** @typedef {import('./types.js').ArmDescriptor} ArmDescriptor */
 /** @typedef {import('./types.js').HighlightMode} HighlightMode */
 /** @typedef {import('./types.js').LabeledGap} LabeledGap */
+/** @typedef {import('./types.js').LineRange} LineRange */
 /** @typedef {import('./types.js').Region} Region */
+
+/** How far from a region window an ignore directive may sit and still be noted. */
+const IGNORE_NOTE_DISTANCE = 3;
 
 /**
  * `line 12` for a one-line span, `lines 12–34` otherwise.
@@ -32,29 +36,53 @@ function linesLabel(from, to) {
 }
 
 /**
+ * `line 5`, `lines 5 and 8`, `lines 5, 7 and 9`.
+ *
+ * No empty case: both callers pass a list that is non-empty by construction —
+ * `ineffective` means the report lists a gap inside the claimed range, and
+ * `adjacent` means one sits just outside it. A `'no line'` branch sat here and
+ * could only have produced a sentence about nothing.
+ * 
+ * @param {string[]} numbers
+ * @returns {string}
+ */
+function lineList(numbers) {
+    if (numbers.length === 1) {
+        return 'line ' + numbers[0];
+    }
+    return (
+        'lines ' + numbers.slice(0, -1).join(', ') + ' and ' + numbers[numbers.length - 1]
+    );
+}
+
+/**
  * `role (operand)`, or the bare role when the source text is unavailable.
  *
  * `arm N of M` is what the analyser reports when it cannot name the operator.
  * Repeated next to the code it reads as "arm 1 of 1 (`: String(error)`)", which
  * says nothing the bullet does not already say, so the operand stands alone.
- * @param {ArmDescriptor} descriptor
+ *
+ * Takes facts, not a descriptor: the role and the operand now arrive from
+ * `describeBranch`, which is also what the index reads. A missing `role` is the
+ * hand-written-model case.
+ * @param {{ role: string | null, operand: string | null }} arm
  * @returns {string}
  */
-function armPhrase(descriptor) {
+function armPhrase(arm) {
     // A hand-written or third-party report can name a missing arm that has no
     // descriptor. One broken bullet must not take the whole document down.
-    if (descriptor === undefined) {
+    if (arm.role === null) {
         return 'the arm';
     }
 
-    const generic = /^arm \d+ of \d+$/.test(descriptor.role);
+    const generic = /^arm \d+ of \d+$/.test(arm.role);
 
-    if (descriptor.operand === null) {
-        return generic ? 'the arm' : descriptor.role;
+    if (arm.operand === null) {
+        return generic ? 'the arm' : arm.role;
     }
 
-    const quoted = '(' + BT + descriptor.operand + BT + ')';
-    return generic ? quoted : descriptor.role + ' ' + quoted;
+    const quoted = '(' + BT + arm.operand + BT + ')';
+    return generic ? quoted : arm.role + ' ' + quoted;
 }
 
 /**
@@ -79,6 +107,44 @@ function clauseNote(item, line) {
 }
 
 /**
+ * ` · known: …` or ` · owed a test: …`, empty when no decision is recorded.
+ *
+ * Two words rather than one flag, because the two states lead to different
+ * actions: `known` means stop looking at this gap, `owed a test` means the
+ * reason is understood and the test is still missing. Collapsing them would
+ * make the second disappear from the reader's list while leaving it in the
+ * codebase.
+ * @param {import('./types.js').AnnotatedGap} item
+ * @returns {string}
+ */
+function knownNote(item) {
+    const known = item.known;
+    if (known === undefined || known === null || typeof known.reason !== 'string') {
+        return '';
+    }
+    const prefix = known.action === 'test' ? 'owed a test: ' : 'known: ';
+    return ' · ' + prefix + known.reason;
+}
+
+/**
+ * ` · id `a1b2c3d4``, empty for a gap built without one.
+ *
+ * At the end of the bullet, not the start. The start is where the eye lands
+ * first and it belongs to `G1` and the line number, which are what a reader
+ * scans for; the id is what they copy once they have decided this gap is worth
+ * a ticket.
+ * @param {LabeledGap} item
+ * @returns {string}
+ */
+function idNote(item) {
+    const hash = item.hash;
+    if (typeof hash !== 'string' || hash.length === 0) {
+        return '';
+    }
+    return ' · id ' + code(hash);
+}
+
+/**
  * Heading of one region: `G13–G16 · in selectFiles · lines 21–80 (excerpt)`.
  * @param {Region} region
  * @returns {string}
@@ -86,12 +152,12 @@ function clauseNote(item, line) {
 export function regionHeading(region) {
     const cut = region.win.before !== null || region.win.after !== null || region.holes.length > 0;
 
-    // No span in `fnMap` covers this window. That is not missing data — it is
-    // the one case where the reader has to decide something: an arrow in a
-    // class field, module-level code, or a location v8 reported on a line that
-    // belongs to no function. Naming it `?` buried the signal; naming it
-    // outright turns it into the label it deserves.
-    const owner = region.win.fn === null ? 'no enclosing function' : code(region.win.fn.name);
+    // `owner`, not `fn`: `fn` is null for a function too short to cut a window
+    // to, and saying `no enclosing function` there was a false statement that
+    // the legend then upgraded into advice ("needs a decision rather than a
+    // test"). Only a genuinely missing `fnMap` span may print this label.
+    const span = region.win.owner;
+    const owner = span === null ? 'no enclosing function' : code(span.name);
 
     return (
         '### ' +
@@ -120,6 +186,7 @@ export function regionHeading(region) {
  */
 export function renderGapLine(item, sharedLines = new Set()) {
     const gap = item.gap;
+    const tail = knownNote(item) + idNote(item);
 
     if (gap.kind === 'block') {
         const noun = gap.statements === 1 ? 'statement' : 'statements';
@@ -131,6 +198,13 @@ export function renderGapLine(item, sharedLines = new Set()) {
         const sourceLines = item.file.sourceLines;
         const literal = sourceLines === null ? null : firstLiteral(sourceLines, gap.start, gap.end);
 
+        // A block of one blank line is a v8 range boundary and nothing else:
+        // `v8-to-istanbul` writes it as a statement, c8 counts it, and there is
+        // no code on the line. "1 statement never executed" about an empty line
+        // sends the reader looking for a path that does not exist — and when it
+        // is the only gap in the file, it is the whole document.
+        const blank = sourceLines !== null && isBlankOnly(sourceLines, gap.start, gap.end);
+
         return [
             '- **' +
                 item.label +
@@ -141,40 +215,56 @@ export function renderGapLine(item, sharedLines = new Set()) {
                 ' ' +
                 noun +
                 ' never executed' +
+                (blank
+                    ? ' · blank line, no code'
+                    : gap.synthetic === true
+                      ? ' · closing punctuation only'
+                      : '') +
                 (literal === null ? '' : ' · says ' + inlineCode(literal)) +
-                clauseNote(item, gap.start),
+                clauseNote(item, gap.start) +
+                tail,
         ];
     }
 
-    const descriptors = armDescriptors(item.file, gap);
-    const missing = gap.missingArms;
+    const kind = describeBranch(item.file, gap);
     const where = sharedLines.has(gap.line) ? locationLabel(gap) : 'line ' + gap.line;
-    const tail = clauseNote(item, gap.line);
-    const head = '- **' + item.label + '** ' + where + ' · ' + code(gap.type) + ' · ';
+    const clause = clauseNote(item, gap.line);
+    const head =
+        '- **' +
+        item.label +
+        '** ' +
+        where +
+        ' · ' +
+        (gap.type === 'branch' ? 'branch' : code(gap.type)) +
+        ' · ';
+
+    // A hand-written model can report a gap with nothing missing. The old code
+    // summed that up as "no arm ever executed", because with both lists empty
+    // `missing.length === gap.arms.length` is true — the one case where the
+    // summary says the exact opposite of the data.
+    if (kind.kind === 'no-arm-missing') {
+        return [head + 'no arm is missing' + clause + tail];
+    }
 
     // No "only arm" prefix: with one arm it adds nothing, and next to a
-    // recovered operator it read as "only arm right operand of ??".
-    if (missing.length === 1) {
-        const phrase = armPhrase(descriptors[missing[0] - 1]);
-        return [head + phrase + ' never executed' + tail];
+    // recovered operator it read as "only arm right operand of ?? ".
+    if (kind.kind === 'one-arm') {
+        return [head + armPhrase(kind.arm) + ' never executed' + clause + tail];
     }
 
     const summary =
-        missing.length === gap.arms.length
+        kind.kind === 'all-arms-dead'
             ? 'no arm ever executed'
-            : 'arms ' + missing.join(', ') + ' of ' + gap.arms.length + ' never executed';
+            : 'arms ' +
+              kind.arms.map(arm => arm.index).join(', ') +
+              ' of ' +
+              kind.total +
+              ' never executed';
 
     /** @type {string[]} */
-    const lines = [head + summary + tail];
-    for (const armIndex of missing) {
-        lines.push(
-            '  - arm ' +
-                armIndex +
-                ' of ' +
-                gap.arms.length +
-                ' — ' +
-                armPhrase(descriptors[armIndex - 1])
-        );
+    const lines = [head + summary + clause + tail];
+    for (const arm of kind.arms) {
+        lines.push('  - arm ' + arm.index + ' of ' + kind.total + ' — ' + armPhrase(arm));
     }
     return lines;
 }
@@ -201,6 +291,110 @@ function phantomNote(region) {
             'treat it as noise before writing a test.',
         '',
     ];
+}
+
+/**
+ * The directive as one searchable line.
+ *
+ * A wrapped comment now arrives flattened, but it may quote identifiers with
+ * backticks of its own — `every role `armDescriptors` produces` — and a single
+ * `code()` span around that closes at the first inner backtick, turning the
+ * rest of the sentence into prose. `inlineCode` picks the fence width, and the
+ * cut keeps a five-line explanation from pushing the advice off the line.
+ * @param {import('./types.js').IgnoreRange} range
+ * @returns {string}
+ */
+function directiveLabel(range) {
+    return inlineCode(truncate(range.text, 72));
+}
+
+/**
+ * `> `/* c8 ignore start * /` on line 452 covers lines 453–456, but …`, empty
+ * when no directive near this window is worth a word.
+ *
+ * Two statuses are printed, and they are different problems:
+ *
+ *   `ineffective` — the report still lists a gap *inside* the claimed range.
+ *                   That is not a suspicion, it is the report contradicting the
+ *                   comment; the directive has to move outward or go away.
+ *   `adjacent`    — the range worked, and a gap sits just outside it. The
+ *                   comment is one or two lines short of what the author meant,
+ *                   and the fix is to widen it, not to doubt it.
+ *
+ * `applied` is silent. A directive that did its job needs no paragraph, and
+ * printing one for each of them would bury the two that matter.
+ * @param {Region} region
+ * @returns {string[]}
+ */
+function ignoreNote(region) {
+    const statuses = region.file.ignoreStatuses;
+    if (!Array.isArray(statuses) || statuses.length === 0) {
+        return [];
+    }
+
+    /** @type {string[]} */
+    const out = [];
+
+    for (const status of statuses) {
+        if (status.status !== 'ineffective' && status.status !== 'adjacent') {
+            continue;
+        }
+
+        // Only the directives the reader can see. A note about a range forty
+        // lines above the printed one names a comment that is not on screen.
+        // A status built by hand may carry no range at all — the header counts
+        // it as `undetermined` and says nothing more, and the same file then
+        // reaches this loop. A missing range is not a directive to describe.
+        const range = status.range;
+        if (range === undefined || range === null) {
+            continue;
+        }
+        if (
+            range.to < region.win.from - IGNORE_NOTE_DISTANCE ||
+            range.from > region.win.to + IGNORE_NOTE_DISTANCE
+        ) {
+            continue;
+        }
+
+        const directive = directiveLabel(range);
+        const span = linesLabel(range.from, range.to);
+
+        if (status.status === 'ineffective') {
+            out.push(
+                '> ' +
+                    directive +
+                    ' on line ' +
+                    range.startLine +
+                    ' claims ' +
+                    span +
+                    ', but the report still lists a gap on ' +
+                    lineList(status.inside) +
+                    ' inside it. The directive is not taking effect: v8 attributes the ' +
+                    'enclosing body to a line above the comment, so widening it will not ' +
+                    'help. Either wrap the whole region in `start`/`stop` or write the test.'
+            );
+            continue;
+        }
+
+        out.push(
+            '> ' +
+                directive +
+                ' on line ' +
+                range.startLine +
+                ' covers ' +
+                span +
+                ', but a gap on ' +
+                lineList(status.near) +
+                ' sits just outside it. The directive works and is one line short — move ' +
+                'or widen it so the brace is inside the range.'
+        );
+    }
+
+    if (out.length === 0) {
+        return [];
+    }
+    out.push('');
+    return out;
 }
 
 /**
@@ -249,6 +443,37 @@ function sharedLineSet(region) {
 }
 
 /**
+ * Ranges to collapse inside this region's window: one per block gap long enough
+ * to be worth folding.
+ *
+ * Derived from the gaps rather than from the window, because the fold belongs
+ * to the gap: the snippet may carry a JSDoc climb and context lines above and
+ * below, and those are exactly the lines worth keeping.
+ *
+ * Branch gaps never contribute — they are one line by construction, and
+ * `foldSpan` answers `null` for them anyway. Keeping the filter here only makes
+ * the intent readable at the call site.
+ * @param {Region} region
+ * @returns {LineRange[]}
+ */
+function regionFolds(region) {
+    /** @type {LineRange[]} */
+    const folds = [];
+
+    for (const item of region.gaps) {
+        if (item.gap.kind !== 'block') {
+            continue;
+        }
+        const fold = foldSpan(item.gap.start, item.gap.end);
+        if (fold !== null) {
+            folds.push(fold);
+        }
+    }
+
+    return folds;
+}
+
+/**
  * One region: heading, the list of its gaps, then the code they share.
  * @param {Region} region
  * @param {HighlightMode} highlight
@@ -264,10 +489,19 @@ export function renderRegion(region, highlight) {
     }
     lines.push('');
 
+    lines.push(...ignoreNote(region));
     lines.push(...phantomNote(region));
 
     if (regionOwnsSnippet(region)) {
-        lines.push(...renderWindowBlock(region.file, region.win, highlight, region.holes));
+        lines.push(
+            ...renderWindowBlock(
+                region.file,
+                region.win,
+                highlight,
+                region.holes,
+                regionFolds(region)
+            )
+        );
     }
 
     return lines;

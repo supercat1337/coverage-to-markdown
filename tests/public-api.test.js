@@ -59,11 +59,11 @@ const JSON_REPORT_SURFACE = [
     'sumTotals',
     // snippets and regions
     'enclosingFunction',
+    'owningFunction',
     'expandThroughJsdoc',
     'fenceLength',
     'renderSnippet',
     'renderWindowBlock',
-    'snippetBlock',
     'snippetWindow',
     'gapSpan',
     'groupRegions',
@@ -150,7 +150,7 @@ test('the json-report barrel exports exactly the documented surface', t => {
     t.is(jsonReport.percent(1, 4), 25);
     // Bump deliberately when the JSON model changes; this literal is the
     // contract a machine-readable consumer reads.
-    t.is(jsonReport.SCHEMA_VERSION, 1);
+    t.is(jsonReport.SCHEMA_VERSION, 2);
 });
 
 test('index.d.ts re-exports every runtime name', t => {

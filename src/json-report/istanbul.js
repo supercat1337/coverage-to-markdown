@@ -162,8 +162,6 @@ export function analyzeFile(filePath, entry) {
 
     // --- functions ----------------------------------------------------
     /** @type {UncoveredFunction[]} */
-    // --- functions ----------------------------------------------------
-    /** @type {UncoveredFunction[]} */
     const uncoveredFunctions = [];
     for (const [id, meta] of Object.entries(fnMap)) {
         if (!meta) {
@@ -189,6 +187,11 @@ export function analyzeFile(filePath, entry) {
     const branchGaps = [];
     let branchArms = 0;
     let coveredArms = 0;
+    // Arms counted in `totals` that never become a gap. Separate from
+    // `droppedArms` in `files.js`: that one is "the line belongs to a block and
+    // holds nothing", this one is "the entry names no line at all". The header
+    // note adds the two, and neither is inferable from the other.
+    let orphanArms = 0;
 
     for (const [id, meta] of Object.entries(branchMap)) {
         if (!meta) {
@@ -241,6 +244,10 @@ export function analyzeFile(filePath, entry) {
                   : null;
 
         if (line === null) {
+            // Arms in the metric, no gap in the list. Counted here because this
+            // is the only place that knows why: `buildReport` sees one number
+            // and cannot tell this from an arm absorbed by a block.
+            orphanArms += missingArms.length;
             continue;
         }
 
@@ -248,10 +255,12 @@ export function analyzeFile(filePath, entry) {
             kind: 'branch',
             type: typeof meta.type === 'string' && meta.type.length > 0 ? meta.type : 'branch',
             line,
-            // Unreachable: a falsy first.start makes `line` null, and line 235
-            // continues before this expression is evaluated.
-            /* c8 ignore next */
-            column: first && first.start ? Math.max(0, first.start.column) : null,
+            // `arms[0].column` is this same value, already computed above. The
+            // old expression repeated it behind a `c8 ignore next`, justified
+            // as "unreachable" — which holds only while `meta.line` is absent;
+            // with `meta.line` set and `locations[0]` malformed, the falsy half
+            // runs and the directive was hiding it rather than covering it.
+            column: arms[0].column,
             arms,
             missingArms,
         });
@@ -295,10 +304,18 @@ export function analyzeFile(filePath, entry) {
             addReason(n, 'UNCOVERED');
         }
     }
+
     for (const gap of branchGaps) {
+        // The bare word, always. The index names an arm *within* one branch,
+        // while the thing that needs telling apart is two branches on one line —
+        // and no arm index can do that: two branches of two arms each would
+        // print `1/2, 2/2` twice over. `covmap` already disambiguates those by
+        // column in the address, so the index here bought nothing and could
+        // only ever print `1/1`, which reads as "1 of 1 covered" — the opposite
+        // of the marker. Which arm never ran is said in the bullet, in words.
         for (const arm of gap.arms) {
             if (arm.hits === 0 && arm.line !== null) {
-                addReason(arm.line, 'BRANCH ' + arm.arm + '/' + gap.arms.length);
+                addReason(arm.line, 'BRANCH');
             }
         }
     }
@@ -319,5 +336,6 @@ export function analyzeFile(filePath, entry) {
         reasons,
         uncoveredFunctions,
         functions,
+        orphanArms,
     };
 }

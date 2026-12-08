@@ -40,7 +40,7 @@ function modelOf(files, overrides = {}) {
 // --- schema -------------------------------------------------------------
 
 test('SCHEMA_VERSION is one', t => {
-    t.is(SCHEMA_VERSION, 1);
+    t.is(SCHEMA_VERSION, 2);
 });
 
 test('buildModel: one entry per gap, carrying the shared label', t => {

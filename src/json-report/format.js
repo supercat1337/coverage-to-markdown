@@ -117,7 +117,18 @@ export function blockLabel(gap) {
  * @returns {string} Heading text such as `line 12:8`.
  */
 export function locationLabel(gap) {
-    return gap.column === null ? 'line ' + gap.line : 'line ' + gap.line + ', col ' + gap.column;
+    if (gap.column === null) {
+        return 'line ' + gap.line;
+    }
+    // `v8-to-istanbul` writes a negative column at a range boundary —
+    // `branchMap[28]` in this repository carries `column: -2` on a branch whose
+    // first statement is one line down. The clamp belongs at that boundary, and
+    // `analyzeFile` is where it happens: every `column` in a `BranchGap` is
+    // already `Math.max(0, …)`. The `Math.max` here is therefore a guard nothing
+    // can trip, kept because a hand-built fixture can still hand this function
+    // a negative number. The `--json` export carries the clamped value too — it
+    // is written from this same model, so no file anywhere still holds `-2`.
+    return 'line ' + gap.line + ', col ' + Math.max(0, gap.column);
 }
 
 /**
@@ -131,9 +142,14 @@ export function locationLabel(gap) {
  */
 export function inlineCode(value) {
     const text = String(value);
-    if (!text.includes('`')) {
+    const run = /`+/.exec(text);
+    // The delimiter is one backtick longer than the longest run inside, not
+    // two: a value with `` in it closed a two-backtick span early and turned
+    // the rest of the bullet into prose. The rule is the same one `fenceLength`
+    // follows for snippets, applied inline.
+    if (run === null) {
         return '`' + text + '`';
     }
-    const fence = '`'.repeat(2);
+    const fence = '`'.repeat(run[0].length + 1);
     return fence + ' ' + text + ' ' + fence;
 }

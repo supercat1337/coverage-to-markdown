@@ -24,9 +24,55 @@ const MIN_FUNCTION_SPAN = 8;
 const JSDOC_CLIMB_LIMIT = 60;
 
 /**
+ * A block gap longer than this is printed as its first and last
+ * `BLOCK_EDGE_LINES` lines, with the middle collapsed into one `… N lines …`
+ * row.
+ *
+ * The reason is informational, not typographic. Sixty-one consecutive lines of
+ * `← UNCOVERED` say one thing — "none of this ran" — and say it in the first
+ * line; the remaining sixty add no fact and push the next section off the
+ * screen. What a reader needs from a long block is where it starts, where it
+ * ends, and one line to confirm the shape, and that is exactly what five plus
+ * five keeps.
+ */
+export const LONG_BLOCK_LINES = 15;
+
+/** Lines kept at each end of a folded block. */
+export const BLOCK_EDGE_LINES = 5;
+
+/**
+ * `> Lines 12–40 shown above.` — what happened to the code outside the window.
+ *
+ * `shown` rather than `omitted` when a neighbouring section of the same file
+ * prints that range. After chunking, most cut ranges are the next heading down,
+ * and telling the reader they were omitted sends them looking for something
+ * that is on the page.
+ * @param {LineRange} range
+ * @param {'above' | 'below'} direction
+ * @param {boolean} shown
+ * @returns {string}
+ */
+function rangeNote(range, direction, shown) {
+    return (
+        '> Lines ' +
+        range.start +
+        '–' +
+        range.end +
+        ' ' +
+        (shown ? 'shown' : 'omitted') +
+        ' ' +
+        direction +
+        '.'
+    );
+}
+
+/**
  * Narrowest function containing the line that is still long enough to be
  * useful as context. A one-line arrow says nothing, so it loses to the
  * method around it.
+ *
+ * Answers "which window should be printed", nothing else. Gap ownership is
+ * `owningFunction`; the two were one function and that made the heading lie.
  * @param {FunctionSpan[]} spans
  * @param {number} line
  * @param {number} minSpan
@@ -50,6 +96,26 @@ export function enclosingFunction(spans, line, minSpan) {
     }
 
     return best;
+}
+
+/**
+ * Narrowest function containing the line, however short.
+ *
+ * Windows and ownership are different questions. A method whose body is seven
+ * lines is a poor window — refusing to cut to it is a typographic decision.
+ * It is still the function the gap belongs to, and saying `no enclosing
+ * function` there was a false statement that the legend then upgraded into
+ * advice ("needs a decision rather than a test") — over a live `catch` that
+ * needed a negative test.
+ *
+ * `null` here is the only meaning of "no function": `fnMap` has no span that
+ * covers the line — module-level code, a class field, or a v8 artefact.
+ * @param {FunctionSpan[]} spans
+ * @param {number} line
+ * @returns {FunctionSpan | null}
+ */
+export function owningFunction(spans, line) {
+    return enclosingFunction(spans, line, 1);
 }
 
 /**
@@ -107,6 +173,11 @@ export function expandThroughJsdoc(sourceLines, startLine, limit) {
 /**
  * Choose the lines rendered for one gap: the enclosing function when one is
  * found, otherwise a context window, always capped by `maxLines`.
+ *
+ * Two spans are returned on purpose and they are not interchangeable:
+ * `fn` is what the window was cut to and may be `null` for a short function,
+ * `owner` is what the gap belongs to and is `null` only when `fnMap` has
+ * nothing. Only the cut uses `fn`.
  * @param {FileReport} file
  * @param {number} startLine First line of the gap.
  * @param {number} endLine Last line of the gap.
@@ -119,10 +190,11 @@ export function snippetWindow(file, startLine, endLine, contextLines, maxLines) 
     const total = sourceLines.length;
 
     if (total === 0) {
-        return { from: 1, to: 0, before: null, after: null, fn: null };
+        return { from: 1, to: 0, before: null, after: null, fn: null, owner: null };
     }
 
     const cap = Math.max(1, maxLines);
+    const owner = owningFunction(file.functions, startLine);
     const fn = enclosingFunction(file.functions, startLine, MIN_FUNCTION_SPAN);
 
     let from;
@@ -154,7 +226,34 @@ export function snippetWindow(file, startLine, endLine, contextLines, maxLines) 
     /** @type {LineRange | null} */
     const after = to < originalTo ? { start: to + 1, end: originalTo } : null;
 
-    return { from, to, before, after, fn };
+    return { from, to, before, after, fn, owner };
+}
+
+/**
+ * The part of a long gap to collapse, or `null` when the gap is short enough
+ * to print whole.
+ *
+ * Independent of the gap kind on purpose: a branch gap is one line and never
+ * reaches the threshold, so the same function serves both and no caller has to
+ * decide which it is looking at.
+ * @param {number} startLine
+ * @param {number} endLine
+ * @returns {LineRange | null} Lines to replace with `… N lines …`, or `null`.
+ */
+export function foldSpan(startLine, endLine) {
+    if (endLine - startLine + 1 <= LONG_BLOCK_LINES) {
+        return null;
+    }
+
+    // No inverted-range guard: a gap that survives the check above is at least
+    // `LONG_BLOCK_LINES + 1` lines long and loses `BLOCK_EDGE_LINES` at each
+    // end. The invariant that keeps the middle positive is asserted against the
+    // constants in `tests/snippet-window-edges.test.js`, where tuning one of
+    // them fails loudly instead of being silently absorbed by dead code.
+    return {
+        start: startLine + BLOCK_EDGE_LINES,
+        end: endLine - BLOCK_EDGE_LINES,
+    };
 }
 
 /**
@@ -223,68 +322,32 @@ export function renderSnippet(sourceLines, from, to, reasons, highlight) {
 }
 
 /**
- * One contiguous piece of a window: optional "omitted above" note, the fenced
- * body, optional "omitted below" note.
+ * A window, split around the ranges that hold no gap.
  *
- * Kept separate from `renderOneWindow` so that a window split by holes can
- * print several pieces without recursing into itself. The previous version
- * called `renderOneWindow` from inside `renderOneWindow`, which is an
- * unconditional stack overflow for every snippet.
+ * Both edge notes are printed here, not inside the pieces: a window cut by
+ * holes has no single piece that owns them, and the previous version left the
+ * leading one pointing at the trailing range while the trailing one vanished.
+ * The pieces are called with `before`/`after` cleared, so nothing is printed
+ * twice.
  * @param {FileReport} file
  * @param {SnippetWindow} win
  * @param {HighlightMode} highlight
- * @returns {string[]} Lines of the block, or an empty array when the source
- * is unavailable.
+ * @param {LineRange[]} [holes]
+ * @param {LineRange[]} [folds]
+ * @returns {string[]}
  */
-function renderSpan(file, win, highlight) {
-    const sourceLines = file.sourceLines;
-    if (sourceLines === null) {
-        return [];
+export function renderOneWindow(file, win, highlight, holes = [], folds = []) {
+    if (holes.length === 0) {
+        return renderSpan(file, win, highlight, folds);
     }
 
     /** @type {string[]} */
     const lines = [];
 
     if (win.before !== null) {
-        lines.push('> Lines ' + win.before.start + '–' + win.before.end + ' omitted above.', '');
+        lines.push(rangeNote(win.before, 'above', win.continues?.above === true), '');
     }
 
-    if (win.from <= win.to) {
-        const fence = BT.repeat(fenceLength(sourceLines, win.from, win.to));
-        lines.push(
-            fence + detectFenceLanguage(file.path),
-            renderSnippet(sourceLines, win.from, win.to, file.reasons, highlight),
-            fence,
-            ''
-        );
-    }
-
-    if (win.after !== null) {
-        lines.push('> Lines ' + win.after.start + '–' + win.after.end + ' omitted below.', '');
-    }
-
-    return lines;
-}
-
-/**
- * A window, split around the ranges that hold no gap.
- *
- * A long function with two gaps used to be printed as two overlapping excerpts;
- * now it is printed once, with the dead middle cut out. The note between pieces
- * is the same `Lines a–b omitted` the edges already use.
- * @param {FileReport} file
- * @param {SnippetWindow} win
- * @param {HighlightMode} highlight
- * @param {LineRange[]} [holes]
- * @returns {string[]}
- */
-export function renderOneWindow(file, win, highlight, holes = []) {
-    if (holes.length === 0) {
-        return renderSpan(file, win, highlight);
-    }
-
-    /** @type {string[]} */
-    const lines = [];
     let cursor = win.from;
 
     for (const hole of holes) {
@@ -293,11 +356,12 @@ export function renderOneWindow(file, win, highlight, holes = []) {
                 ...renderSpan(
                     file,
                     { ...win, from: cursor, to: hole.start - 1, before: null, after: null },
-                    highlight
+                    highlight,
+                    folds
                 )
             );
         }
-        lines.push('> Lines ' + hole.start + '–' + hole.end + ' omitted', '');
+        lines.push('> Lines ' + hole.start + '–' + hole.end + ' omitted.', '');
         cursor = hole.end + 1;
     }
 
@@ -306,9 +370,14 @@ export function renderOneWindow(file, win, highlight, holes = []) {
             ...renderSpan(
                 file,
                 { ...win, from: cursor, to: win.to, before: null, after: null },
-                highlight
+                highlight,
+                folds
             )
         );
+    }
+
+    if (win.after !== null) {
+        lines.push(rangeNote(win.after, 'below', win.continues?.below === true), '');
     }
 
     return lines;
@@ -322,27 +391,67 @@ export function renderOneWindow(file, win, highlight, holes = []) {
  * @param {SnippetWindow} win
  * @param {HighlightMode} highlight
  * @param {LineRange[]} [holes]
+ * @param {LineRange[]} [folds]
  * @returns {string[]}
  */
-export function renderWindowBlock(file, win, highlight, holes = []) {
-    return renderOneWindow(file, win, highlight, holes);
+export function renderWindowBlock(file, win, highlight, holes = [], folds = []) {
+    return renderOneWindow(file, win, highlight, holes, folds);
 }
 
 /**
- * A fenced snippet for one gap, with explicit markers for cut lines.
+ * One contiguous piece of a window: optional note, the fenced body with its
+ * folds, optional note below.
+ *
+ * Kept separate from `renderOneWindow` so that a window split by holes can
+ * print several pieces without recursing into itself.
  * @param {FileReport} file
- * @param {number} startLine
- * @param {number} endLine
- * @param {number} contextLines
- * @param {number} maxLines
+ * @param {SnippetWindow} win
  * @param {HighlightMode} highlight
- * @returns {string[]} Lines of the block, or an empty array when the source
- * is unavailable.
+ * @param {LineRange[]} [folds] Ranges to collapse inside this piece.
+ * @returns {string[]}
  */
-export function snippetBlock(file, startLine, endLine, contextLines, maxLines, highlight) {
-    return renderWindowBlock(
-        file,
-        snippetWindow(file, startLine, endLine, contextLines, maxLines),
-        highlight
-    );
+function renderSpan(file, win, highlight, folds = []) {
+    const sourceLines = file.sourceLines;
+    if (sourceLines === null) {
+        return [];
+    }
+
+    /** @type {string[]} */
+    const lines = [];
+
+    if (win.before !== null) {
+        lines.push(rangeNote(win.before, 'above', win.continues?.above === true), '');
+    }
+
+    if (win.from <= win.to) {
+        const fence = BT.repeat(fenceLength(sourceLines, win.from, win.to));
+        lines.push(fence + detectFenceLanguage(file.path));
+
+        // A fold applies only when it lies wholly inside this piece. A window
+        // split by holes cuts a folded middle in two, and a `… N lines …` row
+        // straddling the cut would claim lines the piece does not contain.
+        const inside = folds
+            .filter(fold => fold.start > win.from && fold.end < win.to)
+            .sort((a, b) => a.start - b.start);
+
+        let cursor = win.from;
+        for (const fold of inside) {
+            if (fold.start > cursor) {
+                lines.push(renderSnippet(sourceLines, cursor, fold.start - 1, file.reasons, highlight));
+            }
+            lines.push('… ' + (fold.end - fold.start + 1) + ' lines …');
+            cursor = fold.end + 1;
+        }
+        if (cursor <= win.to) {
+            lines.push(renderSnippet(sourceLines, cursor, win.to, file.reasons, highlight));
+        }
+
+        lines.push(fence, '');
+    }
+
+    if (win.after !== null) {
+        lines.push(rangeNote(win.after, 'below', win.continues?.below === true), '');
+    }
+
+    return lines;
 }

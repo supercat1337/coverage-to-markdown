@@ -1,279 +1,185 @@
 // @ts-check
 
 /**
- * The snippet layer: which window a gap gets, how it is cut, and how the
- * fences around it grow.
+ * One window of a snippet: the two edge notes, the holes cut out of the
+ * middle, and the fold that replaces a long stretch with a single row.
  *
- * Nothing here renders a document — a window is a data structure and a snippet
- * is a string, so a failure names the rule rather than a paragraph of Markdown.
+ * The edge notes are the part that went wrong twice. A window split by holes
+ * dropped both, so a section whose heading said `(excerpt)` explained nothing
+ * inside. When they came back, the leading one pointed at the trailing range
+ * and the trailing one vanished — `renderSpan` printed `win.before` twice,
+ * once per piece. Then, once chunking made every long function a run of
+ * sections, both said `omitted` over ranges printed by the next heading down.
  */
 
 import test from 'ava';
 
 import {
-    enclosingFunction,
-    expandThroughJsdoc,
-    fenceLength,
+    BLOCK_EDGE_LINES,
+    LONG_BLOCK_LINES,
+    foldSpan,
     renderOneWindow,
-    renderSnippet,
     renderWindowBlock,
-    snippetBlock,
-    snippetWindow,
 } from '../src/json-report/snippet.js';
-import { fixtureFile, linesOf } from './helpers/fixtures.js';
+import { fixtureFile } from './helpers/fixtures.js';
 
-const SPANS = [
-    { name: 'outer', startLine: 1, endLine: 30, declLine: 1 },
-    { name: 'inner', startLine: 5, endLine: 25, declLine: 5 },
-];
-
-// --- enclosingFunction --------------------------------------------------
-
-test('enclosingFunction: the narrowest containing span wins', t => {
-    t.is(/** @type {any} */ (enclosingFunction(SPANS, 10, 1)).name, 'inner');
-});
-
-test('enclosingFunction: a span shorter than the threshold is skipped', t => {
-    const spans = [
-        { name: 'method', startLine: 1, endLine: 30, declLine: 1 },
-        { name: 'arrow', startLine: 10, endLine: 10, declLine: 10 },
-    ];
-
-    t.is(/** @type {any} */ (enclosingFunction(spans, 10, 8)).name, 'method');
-    t.is(/** @type {any} */ (enclosingFunction(spans, 10, 1)).name, 'arrow');
-});
-
-test('enclosingFunction: nothing contains the line', t => {
-    t.is(enclosingFunction([{ name: 'a', startLine: 1, endLine: 5, declLine: 1 }], 9, 1), null);
-    t.is(enclosingFunction([], 3, 1), null);
-});
-
-test('enclosingFunction: an equal-length tie keeps the first span', t => {
-    const spans = [
-        { name: 'first', startLine: 1, endLine: 10, declLine: 1 },
-        { name: 'second', startLine: 1, endLine: 10, declLine: 1 },
-    ];
-
-    t.is(/** @type {any} */ (enclosingFunction(spans, 5, 1)).name, 'first');
-});
-
-// --- snippetWindow ------------------------------------------------------
-
-test('snippetWindow: a long enough enclosing function becomes the window', t => {
-    const file = fixtureFile({ sourceLines: linesOf(30) });
-    file.functions = [{ name: 'm', startLine: 10, endLine: 20, declLine: 10 }];
-
-    t.deepEqual(snippetWindow(file, 15, 15, 2, 80), {
-        from: 10,
-        to: 20,
-        before: null,
-        after: null,
-        fn: { name: 'm', startLine: 10, endLine: 20, declLine: 10 },
-    });
-});
-
-test('snippetWindow: without a function it falls back to context', t => {
-    const win = snippetWindow(fixtureFile({ sourceLines: linesOf(20) }), 10, 12, 2, 80);
-
-    t.is(win.from, 8);
-    t.is(win.to, 14);
-    t.is(win.fn, null);
-});
-
-test('snippetWindow: the context window is clamped to the file', t => {
-    const win = snippetWindow(fixtureFile({ sourceLines: ['a', 'b', 'c'] }), 1, 1, 5, 80);
-
-    t.is(win.from, 1);
-    t.is(win.to, 3);
-});
-
-test('snippetWindow: a capped window reports what it cut', t => {
-    const file = fixtureFile({ sourceLines: linesOf(100) });
-    file.functions = [{ name: 'huge', startLine: 1, endLine: 100, declLine: 1 }];
-
-    const win = snippetWindow(file, 50, 50, 2, 10);
-    t.is(win.from, 47);
-    t.is(win.to, 56);
-    t.deepEqual(win.before, { start: 1, end: 46 });
-    t.deepEqual(win.after, { start: 57, end: 100 });
-});
-
-test('snippetWindow: an empty source gives an empty window', t => {
-    t.deepEqual(snippetWindow(fixtureFile({ sourceLines: [] }), 1, 1, 2, 80), {
-        from: 1,
-        to: 0,
-        before: null,
-        after: null,
-        fn: null,
-    });
-});
-
-// --- fenceLength --------------------------------------------------------
-
-test('fenceLength: three backticks when the snippet holds none', t => {
-    t.is(fenceLength(['a', 'b'], 1, 2), 3);
-});
-
-test('fenceLength: one more than the longest run inside the window', t => {
-    t.is(fenceLength(['a ```js', 'b'], 1, 2), 4);
-    t.is(fenceLength(['``````', 'x'], 1, 2), 7);
-});
-
-test('fenceLength: only the requested window counts', t => {
-    t.is(fenceLength(['```', 'x', 'y'], 2, 3), 3);
-});
-
-test('fenceLength: the window is clamped to the array', t => {
-    t.is(fenceLength([], 1, 5), 3);
-    t.is(fenceLength(['```'], 0, 99), 4);
-});
-
-// --- renderSnippet ------------------------------------------------------
-
-const BODY = ['a', 'b'];
-
-test('renderSnippet: comment mode appends the reason', t => {
-    t.is(
-        renderSnippet(BODY, 1, 2, new Map([[2, ['UNCOVERED']]]), 'comment'),
-        'a // 1\nb // 2 ← UNCOVERED'
+/**
+ * A file whose source lines are recognisable in the rendered body.
+ * @param {number} count
+ * @param {string} [displayPath]
+ * @returns {any}
+ */
+function fileOf(count, displayPath = 'src/a.js') {
+    return /** @type {any} */ (
+        fixtureFile({
+            displayPath,
+            sourceLines: Array.from({ length: count }, (_, index) => 'line ' + (index + 1)),
+            gaps: [],
+        })
     );
+}
+
+/**
+ * A window over lines `from`–`to` with no enclosing function.
+ * @param {number} from
+ * @param {number} to
+ * @param {object} [extra]
+ * @returns {any}
+ */
+function windowOf(from, to, extra = {}) {
+    return { from, to, before: null, after: null, fn: null, owner: null, ...extra };
+}
+
+// --- foldSpan -----------------------------------------------------------
+
+test('foldSpan keeps a gap of exactly the threshold whole', t => {
+    // `LONG_BLOCK_LINES` is inclusive: fifteen lines are still one screenful.
+    t.is(foldSpan(10, 10 + LONG_BLOCK_LINES - 1), null);
 });
 
-test('renderSnippet: gutter mode marks the line in the margin', t => {
-    t.is(
-        renderSnippet(BODY, 1, 2, new Map([[2, ['UNCOVERED']]]), 'gutter'),
-        '  1 │ a\n> 2 │ b ← UNCOVERED'
-    );
+test('foldSpan folds one line more than the threshold', t => {
+    const start = 10;
+    const end = start + LONG_BLOCK_LINES;
+
+    t.deepEqual(foldSpan(start, end), {
+        start: start + BLOCK_EDGE_LINES,
+        end: end - BLOCK_EDGE_LINES,
+    });
 });
 
-test('renderSnippet: none mode drops the reason on purpose', t => {
-    t.is(renderSnippet(BODY, 1, 2, new Map([[2, ['UNCOVERED']]]), 'none'), 'a // 1\nb // 2');
+test('foldSpan keeps five lines at each end of a block that starts at line 1', t => {
+    t.deepEqual(foldSpan(1, 16), { start: 6, end: 11 });
 });
 
-test('renderSnippet: several notes on one line are joined', t => {
-    const reasons = new Map([[1, ['UNCOVERED', 'BRANCH 2/2']]]);
+// --- the edge notes -----------------------------------------------------
 
-    t.true(renderSnippet(['x'], 1, 1, reasons, 'comment').endsWith('← UNCOVERED · BRANCH 2/2'));
+test('renderOneWindow says `omitted above` when no neighbour prints the range', t => {
+    const lines = renderOneWindow(fileOf(20), windowOf(10, 20, { before: { start: 1, end: 9 } }), 'comment');
+
+    t.is(lines[0], '> Lines 1–9 omitted above.');
+    t.is(lines[1], '');
 });
 
-// --- snippetBlock -------------------------------------------------------
-
-test('snippetBlock: a fenced block with the detected language', t => {
-    const file = fixtureFile({
-        path: 'src/a.js',
-        sourceLines: ['l1', 'l2', 'l3', 'l4'],
-        reasons: new Map([[3, ['UNCOVERED']]]),
+test('renderOneWindow says `shown above` when a neighbour prints the range', t => {
+    const win = windowOf(10, 20, {
+        before: { start: 1, end: 9 },
+        continues: { above: true, below: false },
     });
 
-    t.deepEqual(snippetBlock(file, 3, 3, 1, 80, 'comment'), [
-        '```js',
-        'l2 // 2\nl3 // 3 ← UNCOVERED\nl4 // 4',
-        '```',
-        '',
-    ]);
+    t.is(renderOneWindow(fileOf(20), win, 'comment')[0], '> Lines 1–9 shown above.');
 });
 
-test('snippetBlock: the cut edges are labelled', t => {
-    const file = fixtureFile({ sourceLines: linesOf(20) });
-    file.functions = [{ name: 'f', startLine: 1, endLine: 20, declLine: 1 }];
+test('renderOneWindow says `omitted below` without a neighbour', t => {
+    const lines = renderOneWindow(fileOf(20), windowOf(1, 10, { after: { start: 11, end: 20 } }), 'comment');
 
-    const block = snippetBlock(file, 10, 10, 2, 4, 'none');
-    t.is(block[0], '> Lines 1–8 omitted above.');
-    t.true(block.includes('> Lines 13–20 omitted below.'));
+    t.is(lines[lines.length - 2], '> Lines 11–20 omitted below.');
 });
 
-test('snippetBlock: no source means no block', t => {
-    t.deepEqual(snippetBlock(fixtureFile({ sourceLines: null }), 1, 1, 2, 80, 'comment'), []);
-    t.deepEqual(snippetBlock(fixtureFile({ sourceLines: [] }), 1, 1, 2, 80, 'comment'), []);
-});
-
-// --- renderWindowBlock and renderOneWindow -----------------------------
-
-test('renderWindowBlock: the shared snippet is printed exactly once', t => {
-    const file = fixtureFile({
-        sourceLines: linesOf(20),
-        reasons: new Map([[5, ['UNCOVERED']]]),
+test('renderOneWindow says `shown below` with one', t => {
+    const win = windowOf(1, 10, {
+        after: { start: 11, end: 20 },
+        continues: { above: false, below: true },
     });
-    file.functions = [{ name: 'pick', startLine: 1, endLine: 20, declLine: 1 }];
 
-    const text = renderWindowBlock(file, snippetWindow(file, 5, 12, 2, 80), 'comment').join('\n');
+    const lines = renderOneWindow(fileOf(20), win, 'comment');
 
-    t.is(text.split('```js').length - 1, 1);
-    t.true(text.includes('l5 // 5 ← UNCOVERED'));
+    t.is(lines[lines.length - 2], '> Lines 11–20 shown below.');
 });
 
-test('renderWindowBlock: an empty window renders nothing', t => {
-    const file = fixtureFile({ sourceLines: null });
+// --- holes --------------------------------------------------------------
 
-    t.deepEqual(renderWindowBlock(file, snippetWindow(file, 1, 1, 2, 80), 'comment'), []);
+test('renderOneWindow keeps both edge notes when a hole splits the window', t => {
+    const file = fileOf(40);
+    const win = windowOf(5, 35, {
+        before: { start: 1, end: 4 },
+        after: { start: 36, end: 40 },
+    });
+
+    const lines = renderOneWindow(file, win, 'comment', [{ start: 15, end: 25 }]);
+
+    t.is(lines[0], '> Lines 1–4 omitted above.');
+    t.is(lines[lines.length - 2], '> Lines 36–40 omitted below.');
+    t.true(lines.includes('> Lines 15–25 omitted.'));
 });
 
-test('renderWindowBlock: a hole splits the window in two blocks', t => {
-    const file = fixtureFile({ sourceLines: linesOf(60) });
-    const win = { from: 1, to: 60, before: null, after: null, fn: null };
+test('renderOneWindow prints each edge note once, not once per piece', t => {
+    const file = fileOf(40);
+    const win = windowOf(5, 35, {
+        before: { start: 1, end: 4 },
+        after: { start: 36, end: 40 },
+    });
 
-    const lines = renderWindowBlock(file, win, 'none', [{ start: 8, end: 47 }]);
-    const text = lines.join('\n');
+    const lines = renderOneWindow(file, win, 'comment', [{ start: 15, end: 25 }]);
 
-    t.is(text.split('```js').length - 1, 2, 'two separate fences');
-    t.true(text.includes('> Lines 8–47 omitted'));
-    t.true(text.includes('l5 // 5'));
-    t.true(text.includes('l50 // 50'));
+    t.is(lines.filter(line => line.startsWith('> Lines 1–4')).length, 1);
+    t.is(lines.filter(line => line.startsWith('> Lines 36–40')).length, 1);
 });
 
-test('renderOneWindow: no holes is the plain span', t => {
-    const file = fixtureFile({ sourceLines: linesOf(10) });
-    const win = { from: 3, to: 5, before: null, after: null, fn: null };
+test('renderOneWindow prints the code on both sides of a hole', t => {
+    const file = fileOf(40);
+    const md = renderOneWindow(file, windowOf(5, 35), 'comment', [{ start: 15, end: 25 }]).join('\n');
 
-    t.deepEqual(renderOneWindow(file, win, 'none'), renderWindowBlock(file, win, 'none'));
+    t.true(md.includes('line 14 // 14'));
+    t.false(md.includes('line 15 // 15'));
+    t.false(md.includes('line 25 // 25'));
+    t.true(md.includes('line 26 // 26'));
 });
 
-test('renderOneWindow: a trailing hole leaves one block', t => {
-    const file = fixtureFile({ sourceLines: linesOf(20) });
-    const win = { from: 1, to: 20, before: null, after: null, fn: null };
+// --- folds --------------------------------------------------------------
 
-    const text = renderOneWindow(file, win, 'none', [{ start: 15, end: 20 }]).join('\n');
-    t.is(text.split('```js').length - 1, 1);
-    t.true(text.includes('> Lines 15–20 omitted'));
+test('renderOneWindow collapses a fold that lies inside the window', t => {
+    const file = fileOf(30);
+    const md = renderOneWindow(file, windowOf(1, 30), 'comment', [], [{ start: 10, end: 20 }]).join('\n');
+
+    t.true(md.includes('… 11 lines …'));
+    t.true(md.includes('line 9 // 9'));
+    t.false(md.includes('line 10 // 10'));
+    t.false(md.includes('line 20 // 20'));
+    t.true(md.includes('line 21 // 21'));
 });
 
-// --- expandThroughJsdoc -------------------------------------------------
+test('renderOneWindow ignores a fold that starts at the first printed line', t => {
+    // A row here would claim lines below it that the piece does not contain.
+    const file = fileOf(20);
+    const md = renderOneWindow(file, windowOf(5, 20), 'comment', [], [{ start: 5, end: 12 }]).join('\n');
 
-const DOC_LINES = ['/**', ' * Doc.', ' */', 'function f() {', '}'];
-
-test('expandThroughJsdoc: climbs to the opening of the block', t => {
-    t.is(expandThroughJsdoc(DOC_LINES, 4, 60), 1);
+    t.false(md.includes('…'));
+    t.true(md.includes('line 5 // 5'));
 });
 
-test('expandThroughJsdoc: a single-line comment is one step', t => {
-    t.is(expandThroughJsdoc(['code', '/** one liner */', 'function f() {}'], 3, 60), 2);
+test('renderOneWindow ignores a fold that ends at the last printed line', t => {
+    const file = fileOf(20);
+    const md = renderOneWindow(file, windowOf(1, 20), 'comment', [], [{ start: 8, end: 20 }]).join('\n');
+
+    t.false(md.includes('…'));
+    t.true(md.includes('line 20 // 20'));
 });
 
-test('expandThroughJsdoc: nothing ends with */ so the line stays', t => {
-    t.is(expandThroughJsdoc(['const a = 1;', 'function f() {}'], 2, 60), 2);
-});
+// --- the alias the renderer calls --------------------------------------
 
-test('expandThroughJsdoc: the climb stops at the line budget', t => {
-    t.is(expandThroughJsdoc(DOC_LINES, 4, 1), 3);
-    t.is(expandThroughJsdoc(DOC_LINES, 4, 2), 2);
-});
+test('renderWindowBlock and renderOneWindow agree', t => {
+    const file = fileOf(20);
+    const win = windowOf(1, 10);
 
-test('expandThroughJsdoc: cannot climb above the first line', t => {
-    t.is(expandThroughJsdoc(DOC_LINES, 1, 60), 1);
-});
-
-test('expandThroughJsdoc: a line that is not comment text ends the climb', t => {
-    // The ` */` above the body opens the block, then `b` is neither empty nor
-    // a `*` continuation, so the climb must stop before it.
-    t.is(expandThroughJsdoc(['a', 'b', ' */', 'function f() {}'], 4, 60), 3);
-});
-
-test('expandThroughJsdoc returns the body line when it is past the end', t => {
-    // A stale report can name a function that no longer exists; the climb must
-    // not read past the array.
-    t.is(expandThroughJsdoc([], 5, 10), 5);
-});
-
-test('renderSnippet pads a window past the end with empty lines', t => {
-    t.is(renderSnippet(['a'], 1, 2, new Map(), 'comment'), 'a // 1\n // 2');
+    t.deepEqual(renderWindowBlock(file, win, 'comment'), renderOneWindow(file, win, 'comment'));
 });

@@ -137,6 +137,41 @@ export function stripStringsAndComments(text) {
 }
 
 /**
+ * Whether every line of `from`–`to` is blank.
+ *
+ * The case this exists for: v8 opens an uncovered range on the blank line after
+ * a closing brace, `v8-to-istanbul` writes that line as a statement, and the
+ * report then says `block · 1 statement never executed` about a line that holds
+ * nothing. It is real coverage data and it is not a missing test — and a reader
+ * who takes it for one writes a test that cannot move the number.
+ *
+ * `isCloserOnlyBlock` in `files.js` answers the neighbouring question (a `}` or
+ * `);` line) and deliberately says `false` for a blank block, so this is not a
+ * duplicate of it: that one needs a closer, this one forbids any content.
+ * @param {string[]} lines
+ * @param {number} from 1-based, inclusive.
+ * @param {number} to 1-based, inclusive.
+ * @returns {boolean}
+ */
+export function isBlankOnly(lines, from, to) {
+    // Out of range is not blank. `lines[n - 1] ?? ''` turns "this file has no
+    // line 3" into "line 3 is empty", and the claim the caller then prints —
+    // `blank line, no code` — would rest on a line that does not exist. A file
+    // read from disk always covers its own gaps, so the only way here is a
+    // caller holding no source at all, which is exactly the case that must
+    // answer `false`.
+    if (from < 1 || to > lines.length) {
+        return false;
+    }
+    for (let n = from; n <= to; n += 1) {
+        if ((lines[n - 1] ?? '').trim().length > 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
  * The first string literal worth quoting from a range of lines.
  *
  * Why this exists: an uncovered block is usually an error path, and the error

@@ -1,39 +1,60 @@
 // @ts-check
+
 /**
- * Command-line surface: defaults, the `parseArgs` option table, the help
- * text, and validators for option values. Nothing here touches the file
- * system, so the whole module is trivially testable.
+ * The command-line surface of `covgaps`: the flag table, the defaults, and one
+ * validator per value that a string can carry.
+ *
+ * Every validator throws with the flag name in the message, because the caller
+ * prints it once at the top level — a message like `Invalid value: 0` leaves
+ * the reader hunting for which of eleven flags produced it.
  */
 
-/** @typedef {import('./types.js').HighlightMode} HighlightMode */
-/** @typedef {import('./types.js').SortMode} SortMode */
-
+/** Where the report is read from when nothing is named. */
 export const DEFAULT_REPORT = 'coverage/coverage-final.json';
+
+/** Where the document is written when nothing is named. */
 export const DEFAULT_OUTPUT = 'cov.md';
+
+/** Where recorded decisions are looked for when `--annotations` is not given. */
+export const DEFAULT_ANNOTATIONS = '.coverage-gaps.json';
+
+/** Context lines around a gap that has no enclosing function to cut to. */
 export const DEFAULT_CONTEXT = 2;
+
+/** Hard cap on a snippet, applied after the function cut. */
 export const DEFAULT_MAX_LINES = 80;
 
-/** @type {HighlightMode[]} */
-export const VALID_HIGHLIGHTS = ['none', 'comment', 'gutter'];
-
-/** @type {SortMode[]} */
+/** Orders the per-file sections can be written in. */
 export const VALID_SORTS = ['alpha', 'gaps', 'percent'];
 
 /**
- * Option table for `node:util.parseArgs`.
- * `--no-git` and `--no-timestamp` are declared separately because
- * `parseArgs` does not support automatic negation.
+ * How a snippet marks the lines of a gap.
  *
- * The const assertion keeps `type` literal so `parseArgs` resolves to its
- * typed overload; see the note in `../cov2md/args.js`. Without it every read
- * of `values` is an index signature and `--sort`, `--title` and `--source`
- * have to be cast before use.
+ * Re-declared here rather than imported from `../cov2md/highlight.js`: the two
+ * packages are separate entry points with separate bundles, and one importing
+ * the other for a three-item array would tie their releases together.
  */
-export const CLI_OPTIONS = /** @type {const} */ ({
+export const VALID_HIGHLIGHTS = ['none', 'comment', 'gutter'];
+
+/**
+ * Every flag the command accepts.
+ *
+ * `no-git` and `no-timestamp` are listed as their own entries even though
+ * `parseArgs` derives them as the negation of `git` and `timestamp`: the help
+ * text has to name them, and a reader looking for `--no-git` should find it
+ * spelled that way rather than infer it from a rule.
+ *
+ * `type` is `string` or `boolean` and nothing else; a test walks this table and
+ * checks both, so a flag declared as `number` fails before the CLI runs.
+ */
+export const CLI_OPTIONS = {
     input: { type: 'string', short: 'i' },
     source: { type: 'string', short: 's' },
     output: { type: 'string', short: 'o' },
     json: { type: 'string' },
+    annotations: { type: 'string' },
+    baseline: { type: 'string' },
+    'write-baseline': { type: 'string' },
     context: { type: 'string', short: 'c' },
     'max-lines': { type: 'string' },
     sort: { type: 'string' },
@@ -48,82 +69,73 @@ export const CLI_OPTIONS = /** @type {const} */ ({
     quiet: { type: 'boolean', short: 'q' },
     help: { type: 'boolean', short: 'h' },
     version: { type: 'boolean', short: 'v' },
-});
-export const HELP_TEXT = `coverage-json-to-markdown — list uncovered lines and branches as Markdown
+};
 
-Usage:
-  coverage-json-to-markdown [coverage.json] [options]
+/**
+ * Parse an integer flag and reject everything that is not one.
+ *
+ * The `String(value) !== text` check catches forms `Number` accepts and a
+ * reader would not expect to work — `+10`, `1e2`, `0x10`. A flag named
+ * `--max-lines` that silently accepts `1e2` is a flag whose value cannot be
+ * grepped for.
+ * @param {string} raw
+ * @param {string} flag
+ * @param {number} minimum
+ * @returns {number}
+ */
+export function parseInteger(raw, flag, minimum) {
+    const text = raw.trim();
+    const value = Number(text);
 
-Arguments:
-  [coverage.json]         Path to an istanbul/c8 JSON coverage report.
-                          Default: ${DEFAULT_REPORT}
-                          May also be passed as -i/--input.
-
-Options:
-  -i, --input <path>      Same as the positional report path
-  -s, --source <path>     Restrict the report to one analysed source file.
-                          Accepts an absolute path, a path suffix or a
-                          bare basename; ambiguity is an error.
-  -o, --output <path>     Markdown file to write (default: ${DEFAULT_OUTPUT})
-      --json <path>       Also write the gaps as JSON to <path>. Off by default:
-                          the Markdown has to stay readable, and the numbers are
-                          already in the per-file table.
-  -c, --context <n>       Lines of context before and after a gap when no
-                          enclosing function is available (default: ${DEFAULT_CONTEXT})
-      --max-lines <n>     Hard cap on a snippet length (default: ${DEFAULT_MAX_LINES})
-      --sort <mode>       File order: alpha | gaps | percent (default: alpha)
-  -t, --title <s>         Top-level heading (default: "Coverage gaps")
-      --highlight <mode>  Gap marker: none | comment | gutter (default: comment)
-      --absolute-path     Print source paths as absolute (default: relative
-                          to the current working directory)
-      --no-git            Skip the Revision and Dirty lines
-      --no-timestamp      Skip the Generated line (reproducible output)
-  -f, --force             Overwrite the output file if it already exists
-  -q, --quiet             Suppress the success summary on stdout
-  -h, --help              Show this help and exit
-  -v, --version           Print version and exit
-
-Output:
-  A Markdown document with provenance, a per-file table and one section per
-  file with gaps. Pass --json to get the same gaps as data instead.
-
-Examples:
-  coverage-json-to-markdown
-  coverage-json-to-markdown coverage/coverage-final.json --source src/index.js
-  coverage-json-to-markdown -s index.js -o gaps.md --sort gaps
-  coverage-json-to-markdown report.json -o cov.md --json gaps.json --force
-`;
+    if (!Number.isInteger(value) || value < minimum || String(value) !== text) {
+        throw new Error(
+            'Invalid ' +
+                flag +
+                ' value: "' +
+                raw +
+                '". Expected an integer of at least ' +
+                minimum +
+                '.'
+        );
+    }
+    return value;
+}
 
 /**
  * @param {string} raw
- * @returns {number}
+ * @returns {number} Non-negative context lines.
  */
 export function parseContextOption(raw) {
-    const value = Number(raw);
-    if (!Number.isInteger(value) || value < 0) {
-        throw new Error('Invalid --context value: "' + raw + '" (expected a non-negative integer)');
-    }
-    return value;
+    return parseInteger(raw, '--context', 0);
 }
 
 /**
  * @param {string} raw
- * @returns {number}
+ * @returns {number} Positive line cap.
  */
 export function parseMaxLinesOption(raw) {
-    const value = Number(raw);
-    if (!Number.isInteger(value) || value < 1) {
-        throw new Error('Invalid --max-lines value: "' + raw + '" (expected a positive integer)');
-    }
-    return value;
+    return parseInteger(raw, '--max-lines', 1);
 }
 
 /**
  * @param {string} raw
- * @returns {HighlightMode}
+ * @returns {import('./types.js').SortMode}
+ */
+export function parseSortOption(raw) {
+    if (!VALID_SORTS.includes(raw)) {
+        throw new Error(
+            'Invalid --sort value: "' + raw + '". Expected one of: ' + VALID_SORTS.join(', ') + '.'
+        );
+    }
+    return /** @type {import('./types.js').SortMode} */ (raw);
+}
+
+/**
+ * @param {string} raw
+ * @returns {import('./types.js').HighlightMode}
  */
 export function parseHighlightOption(raw) {
-    if (!VALID_HIGHLIGHTS.includes(/** @type {HighlightMode} */ (raw))) {
+    if (!VALID_HIGHLIGHTS.includes(raw)) {
         throw new Error(
             'Invalid --highlight value: "' +
                 raw +
@@ -132,18 +144,20 @@ export function parseHighlightOption(raw) {
                 '.'
         );
     }
-    return /** @type {HighlightMode} */ (raw);
+    return /** @type {import('./types.js').HighlightMode} */ (raw);
 }
 
 /**
+ * A path flag: non-empty after trimming, which catches `--json ''` before it
+ * becomes a confusing `ENOENT` on an empty file name.
  * @param {string} raw
- * @returns {SortMode}
+ * @param {string} flag
+ * @returns {string}
  */
-export function parseSortOption(raw) {
-    if (!VALID_SORTS.includes(/** @type {SortMode} */ (raw))) {
-        throw new Error(
-            'Invalid --sort value: "' + raw + '". Expected one of: ' + VALID_SORTS.join(', ') + '.'
-        );
+export function parsePathOption(raw, flag) {
+    const text = raw.trim();
+    if (text.length === 0) {
+        throw new Error('Invalid ' + flag + ' value: the path is empty.');
     }
-    return /** @type {SortMode} */ (raw);
+    return text;
 }
